@@ -1,1 +1,457 @@
+name: Build APK
 
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Install Android SDK 34
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" > /dev/null || true
+
+      - name: Create Android project
+        run: |
+          set -e
+          mkdir -p android
+          cat > android/settings.gradle <<'LINKATI_EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "linkati"
+          include ":app"
+          LINKATI_EOF
+          mkdir -p android
+          cat > android/build.gradle <<'LINKATI_EOF'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+          }
+          LINKATI_EOF
+          mkdir -p android
+          cat > android/gradle.properties <<'LINKATI_EOF'
+          org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
+          android.nonTransitiveRClass=true
+          LINKATI_EOF
+          mkdir -p android/app
+          cat > android/app/build.gradle <<'LINKATI_EOF'
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'com.plyd8.linkati'
+              compileSdk 34
+
+              defaultConfig {
+                  applicationId 'com.plyd8.linkati'
+                  minSdk 24
+                  targetSdk 34
+                  versionCode Integer.parseInt(System.getenv('RUN_NUMBER') ?: '1')
+                  versionName '1.0'
+              }
+
+              signingConfigs {
+                  release {
+                      storeFile file('../linkati.keystore')
+                      storePassword 'linkati123'
+                      keyAlias 'linkati'
+                      keyPassword 'linkati123'
+                  }
+              }
+
+              buildTypes {
+                  release {
+                      signingConfig signingConfigs.release
+                      minifyEnabled false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+
+              lint {
+                  abortOnError false
+                  checkReleaseBuilds false
+              }
+          }
+          LINKATI_EOF
+          mkdir -p android/app/src/main
+          cat > android/app/src/main/AndroidManifest.xml <<'LINKATI_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+
+              <application
+                  android:allowBackup="false"
+                  android:icon="@drawable/ic_launcher"
+                  android:label="@string/app_name"
+                  android:supportsRtl="true"
+                  android:usesCleartextTraffic="false"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <activity
+                      android:name=".ShareActivity"
+                      android:exported="true"
+                      android:excludeFromRecents="true"
+                      android:taskAffinity=""
+                      android:theme="@android:style/Theme.Translucent.NoTitleBar">
+                      <intent-filter>
+                          <action android:name="android.intent.action.SEND" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <data android:mimeType="text/plain" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          LINKATI_EOF
+          mkdir -p android/app/src/main/res/values
+          cat > android/app/src/main/res/values/strings.xml <<'LINKATI_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">لينكاتي</string>
+          </resources>
+          LINKATI_EOF
+          mkdir -p android/app/src/main/res/drawable
+          cat > android/app/src/main/res/drawable/ic_launcher.xml <<'LINKATI_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="96dp"
+              android:height="96dp"
+              android:viewportWidth="96"
+              android:viewportHeight="96">
+              <path
+                  android:fillColor="#0E7C7B"
+                  android:pathData="M0,0h96v96h-96z" />
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M29,17h38v62l-19,-19l-19,19z" />
+          </vector>
+          LINKATI_EOF
+          mkdir -p android/app/src/main/java/com/plyd8/linkati
+          cat > android/app/src/main/java/com/plyd8/linkati/MainActivity.java <<'LINKATI_EOF'
+          package com.plyd8.linkati;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.webkit.CookieManager;
+          import android.webkit.JsResult;
+          import android.webkit.ValueCallback;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+
+          public class MainActivity extends Activity {
+              static final String HOST = "plyd8.pythonanywhere.com";
+              static final String BASE = "https://" + HOST;
+
+              private WebView web;
+              private ValueCallback<Uri[]> fileCallback;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  web = new WebView(this);
+                  setContentView(web);
+
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setUserAgentString(s.getUserAgentString() + " LinkatiApp");
+                  CookieManager.getInstance().setAcceptCookie(true);
+
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                          Uri u = request.getUrl();
+                          if (HOST.equals(u.getHost())) {
+                              return false;
+                          }
+                          try {
+                              startActivity(new Intent(Intent.ACTION_VIEW, u));
+                          } catch (Exception e) {
+                              // لا يوجد تطبيق يفتح هذا الرابط
+                          }
+                          return true;
+                      }
+
+                      @Override
+                      public void onPageFinished(WebView view, String url) {
+                          view.evaluateJavascript(
+                              "(function(){var e=document.getElementById('install');if(e){e.hidden=true;}})()", null);
+                          CookieManager.getInstance().flush();
+                      }
+                  });
+
+                  web.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public boolean onShowFileChooser(WebView w, ValueCallback<Uri[]> cb, FileChooserParams params) {
+                          if (fileCallback != null) {
+                              fileCallback.onReceiveValue(null);
+                          }
+                          fileCallback = cb;
+                          try {
+                              startActivityForResult(params.createIntent(), 1);
+                          } catch (Exception e) {
+                              fileCallback = null;
+                              return false;
+                          }
+                          return true;
+                      }
+
+                      @Override
+                      public boolean onJsConfirm(WebView view, String url, String message, final JsResult result) {
+                          new AlertDialog.Builder(MainActivity.this)
+                              .setMessage(message)
+                              .setPositiveButton("تأكيد", (d, w) -> result.confirm())
+                              .setNegativeButton("إلغاء", (d, w) -> result.cancel())
+                              .setOnCancelListener(d -> result.cancel())
+                              .show();
+                          return true;
+                      }
+                  });
+
+                  web.loadUrl(BASE);
+              }
+
+              @Override
+              protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+                  if (requestCode == 1 && fileCallback != null) {
+                      fileCallback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data));
+                      fileCallback = null;
+                  } else {
+                      super.onActivityResult(requestCode, resultCode, data);
+                  }
+              }
+
+              @Override
+              protected void onPause() {
+                  super.onPause();
+                  CookieManager.getInstance().flush();
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (web != null && web.canGoBack()) {
+                      web.goBack();
+                  } else {
+                      super.onBackPressed();
+                  }
+              }
+          }
+          LINKATI_EOF
+          mkdir -p android/app/src/main/java/com/plyd8/linkati
+          cat > android/app/src/main/java/com/plyd8/linkati/ShareActivity.java <<'LINKATI_EOF'
+          package com.plyd8.linkati;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.os.Bundle;
+          import android.webkit.CookieManager;
+          import android.widget.Toast;
+
+          import org.json.JSONObject;
+
+          import java.io.OutputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.util.regex.Matcher;
+          import java.util.regex.Pattern;
+
+          public class ShareActivity extends Activity {
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  Intent in = getIntent();
+                  String text = in.getStringExtra(Intent.EXTRA_TEXT);
+                  String subject = in.getStringExtra(Intent.EXTRA_SUBJECT);
+                  if (text == null) {
+                      text = "";
+                  }
+
+                  Matcher m = Pattern.compile("https?://\\S+").matcher(text);
+                  if (!m.find()) {
+                      Toast.makeText(getApplicationContext(), "ما لقيت رابط بالمشاركة", Toast.LENGTH_LONG).show();
+                      finish();
+                      return;
+                  }
+                  final String url = m.group();
+                  String title = text.replace(url, "").trim();
+                  if (title.isEmpty() && subject != null) {
+                      title = subject.trim();
+                  }
+                  if (title.length() > 120) {
+                      title = title.substring(0, 120);
+                  }
+                  final String finalTitle = title;
+                  final String cookie = CookieManager.getInstance().getCookie(MainActivity.BASE);
+
+                  new Thread(() -> {
+                      String msg;
+                      boolean needLogin = false;
+                      try {
+                          int code = post(url, finalTitle, cookie);
+                          if (code == 201) {
+                              msg = "انحفظ في لينكاتي \u2713";
+                          } else if (code == 401) {
+                              msg = "سجّل دخولك من التطبيق أولًا";
+                              needLogin = true;
+                          } else {
+                              msg = "ما انحفظ (خطأ " + code + ")";
+                          }
+                      } catch (Exception e) {
+                          msg = "ما في اتصال بالإنترنت";
+                      }
+                      final String message = msg;
+                      final boolean login = needLogin;
+                      runOnUiThread(() -> {
+                          Toast.makeText(getApplicationContext(), message, Toast.LENGTH_LONG).show();
+                          if (login) {
+                              startActivity(new Intent(ShareActivity.this, MainActivity.class));
+                          }
+                          finish();
+                      });
+                  }).start();
+              }
+
+              private int post(String url, String title, String cookie) throws Exception {
+                  HttpURLConnection c = (HttpURLConnection) new URL(MainActivity.BASE + "/api/links").openConnection();
+                  c.setRequestMethod("POST");
+                  c.setConnectTimeout(10000);
+                  c.setReadTimeout(15000);
+                  c.setDoOutput(true);
+                  c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                  c.setRequestProperty("X-Linkati", "1");
+                  if (cookie != null) {
+                      c.setRequestProperty("Cookie", cookie);
+                  }
+                  JSONObject j = new JSONObject();
+                  j.put("url", url);
+                  j.put("title", title);
+                  j.put("note", "");
+                  OutputStream o = c.getOutputStream();
+                  o.write(j.toString().getBytes("UTF-8"));
+                  o.close();
+                  int code = c.getResponseCode();
+                  c.disconnect();
+                  return code;
+              }
+          }
+          LINKATI_EOF
+          mkdir -p android
+          cat <<'LINKATI_EOF' | base64 -d > android/linkati.keystore
+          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
+          uQa99ISRICkCAicQ
+          LINKATI_EOF
+
+      - name: Build APK
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: gradle -p android assembleRelease --no-daemon --stacktrace
+
+      - name: Prepare APK
+        run: cp android/app/build/outputs/apk/release/app-release.apk linkati.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linkati-apk
+          path: linkati.apk
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "v${{ github.run_number }}" linkati.apk --title "Linkati v${{ github.run_number }}" --notes "Android app" --latest
