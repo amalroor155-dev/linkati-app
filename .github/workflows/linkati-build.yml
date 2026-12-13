@@ -112,6 +112,7 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
               <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
               <application
                   android:allowBackup="false"
@@ -257,6 +258,8 @@ jobs:
                       }
                   });
 
+                  Updater.register(this);
+                  Updater.check(this);
                   web.loadUrl(BASE);
               }
 
@@ -271,6 +274,12 @@ jobs:
               }
 
               @Override
+              protected void onDestroy() {
+                  Updater.unregister(this);
+                  super.onDestroy();
+              }
+
+              @Override
               protected void onPause() {
                   super.onPause();
                   CookieManager.getInstance().flush();
@@ -282,6 +291,192 @@ jobs:
                       web.goBack();
                   } else {
                       super.onBackPressed();
+                  }
+              }
+          }
+          LINKATI_EOF
+          mkdir -p android/app/src/main/java/com/plyd8/linkati
+          cat > android/app/src/main/java/com/plyd8/linkati/Updater.java <<'LINKATI_EOF'
+          package com.plyd8.linkati;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.app.PendingIntent;
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.IntentFilter;
+          import android.content.pm.PackageInstaller;
+          import android.os.Build;
+          import android.widget.Toast;
+
+          import org.json.JSONObject;
+
+          import java.io.ByteArrayOutputStream;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.util.regex.Matcher;
+          import java.util.regex.Pattern;
+
+          // تحديث التطبيق من داخله: بيفحص آخر إصدار على GitHub، بينزّله، وبيفتح شاشة التثبيت
+          public class Updater {
+              static final String LATEST_API = "https://api.github.com/repos/amalroor155-dev/linkati-app/releases/latest";
+              static final String APK_URL = "https://github.com/amalroor155-dev/linkati-app/releases/latest/download/linkati.apk";
+              static final String ACTION = "com.plyd8.linkati.INSTALL_RESULT";
+              static final int CODE_BASE = 100; // versionCode = 100 + رقم التشغيل (الإصدار r1 = 101)
+
+              private static BroadcastReceiver receiver;
+              private static boolean busy;
+
+              static void register(final Activity act) {
+                  if (receiver != null) {
+                      return;
+                  }
+                  receiver = new BroadcastReceiver() {
+                      @Override
+                      public void onReceive(Context ctx, Intent intent) {
+                          int st = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -1);
+                          if (st == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                              Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+                              if (confirm != null) {
+                                  confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                  ctx.startActivity(confirm);
+                              }
+                          } else if (st != PackageInstaller.STATUS_SUCCESS) {
+                              busy = false;
+                              toast(ctx, "ما تمّ التحديث");
+                          }
+                      }
+                  };
+                  IntentFilter f = new IntentFilter(ACTION);
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      act.registerReceiver(receiver, f, Context.RECEIVER_NOT_EXPORTED);
+                  } else {
+                      act.registerReceiver(receiver, f);
+                  }
+              }
+
+              static void unregister(Activity act) {
+                  if (receiver != null) {
+                      try {
+                          act.unregisterReceiver(receiver);
+                      } catch (Exception e) {
+                          // مو مسجّل
+                      }
+                      receiver = null;
+                  }
+              }
+
+              static void check(final Activity act) {
+                  new Thread(() -> {
+                      try {
+                          HttpURLConnection c = (HttpURLConnection) new URL(LATEST_API).openConnection();
+                          c.setConnectTimeout(10000);
+                          c.setReadTimeout(10000);
+                          c.setRequestProperty("Accept", "application/vnd.github+json");
+                          c.setRequestProperty("User-Agent", "LinkatiApp");
+                          if (c.getResponseCode() != 200) {
+                              return;
+                          }
+                          InputStream in = c.getInputStream();
+                          ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                          byte[] buf = new byte[4096];
+                          int n;
+                          while ((n = in.read(buf)) > 0) {
+                              bo.write(buf, 0, n);
+                          }
+                          in.close();
+                          String tag = new JSONObject(bo.toString("UTF-8")).optString("tag_name");
+                          Matcher m = Pattern.compile("^r(\\d+)$").matcher(tag);
+                          if (!m.find()) {
+                              return;
+                          }
+                          final int latest = CODE_BASE + Integer.parseInt(m.group(1));
+                          int mine = act.getPackageManager().getPackageInfo(act.getPackageName(), 0).versionCode;
+                          if (latest > mine) {
+                              act.runOnUiThread(() -> ask(act));
+                          }
+                      } catch (Exception e) {
+                          // ما في اتصال أو ما في إصدار: نتجاهل
+                      }
+                  }).start();
+              }
+
+              private static void ask(final Activity act) {
+                  if (act.isFinishing()) {
+                      return;
+                  }
+                  new AlertDialog.Builder(act)
+                      .setTitle("في تحديث جديد")
+                      .setMessage("بدك تحدّث لينكاتي هلأ؟ بياخد لحظات.")
+                      .setPositiveButton("حدّث", (d, w) -> install(act))
+                      .setNegativeButton("لاحقًا", null)
+                      .show();
+              }
+
+              private static void install(final Activity act) {
+                  if (busy) {
+                      return;
+                  }
+                  busy = true;
+                  toast(act, "عم ينزّل التحديث...");
+                  new Thread(() -> {
+                      PackageInstaller pi = act.getPackageManager().getPackageInstaller();
+                      int id = -1;
+                      try {
+                          HttpURLConnection c = (HttpURLConnection) new URL(APK_URL).openConnection();
+                          c.setInstanceFollowRedirects(true);
+                          c.setConnectTimeout(15000);
+                          c.setReadTimeout(60000);
+                          if (c.getResponseCode() != 200) {
+                              throw new Exception("http " + c.getResponseCode());
+                          }
+                          long len = c.getContentLengthLong();
+                          PackageInstaller.SessionParams p = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+                          id = pi.createSession(p);
+                          PackageInstaller.Session s = pi.openSession(id);
+                          try {
+                              InputStream in = c.getInputStream();
+                              OutputStream out = s.openWrite("linkati.apk", 0, len > 0 ? len : -1);
+                              byte[] buf = new byte[16384];
+                              int n;
+                              while ((n = in.read(buf)) > 0) {
+                                  out.write(buf, 0, n);
+                              }
+                              s.fsync(out);
+                              out.close();
+                              in.close();
+                              Intent i = new Intent(ACTION).setPackage(act.getPackageName());
+                              int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+                              if (Build.VERSION.SDK_INT >= 31) {
+                                  flags |= PendingIntent.FLAG_MUTABLE;
+                              }
+                              PendingIntent pend = PendingIntent.getBroadcast(act, id, i, flags);
+                              s.commit(pend.getIntentSender());
+                          } finally {
+                              s.close();
+                          }
+                      } catch (Exception e) {
+                          busy = false;
+                          if (id != -1) {
+                              try {
+                                  pi.abandonSession(id);
+                              } catch (Exception ignored) {
+                                  // خلص
+                              }
+                          }
+                          toast(act, "ما قدرت أنزّل التحديث، جرّب بعدين");
+                      }
+                  }).start();
+              }
+
+              private static void toast(final Context ctx, final String s) {
+                  if (ctx instanceof Activity) {
+                      ((Activity) ctx).runOnUiThread(() -> Toast.makeText(ctx.getApplicationContext(), s, Toast.LENGTH_LONG).show());
+                  } else {
+                      Toast.makeText(ctx.getApplicationContext(), s, Toast.LENGTH_LONG).show();
                   }
               }
           }
